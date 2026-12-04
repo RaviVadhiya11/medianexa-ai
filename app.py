@@ -154,6 +154,17 @@ def process(file:UploadFile=File(...),tool:str=Form(...),option:str=Form(''),sta
             if filters: opts+=['-vf',','.join(filters)]
             if af: opts+=['-af',','.join(af)]
             run(base+opts+['-threads','2','-fs',str(300*1024*1024),str(target)])
+            if tool=='compress' and target.stat().st_size>=count:
+                # Retry against the source size rather than relying on CRF alone.
+                ratio={'quality':.88,'balanced':.72,'small':.50}.get(option,.72)
+                total_bps=int(count*8*ratio/duration)
+                audio_bps=min(96000,max(24000,int(total_bps*.18))) if audio else 0
+                video_bps=int(total_bps*.94)-audio_bps
+                if video_bps<16000: fail('This video is already highly compressed. A smaller result could not be produced at a usable quality.',422)
+                retry=['-map',f'0:{video["index"]}','-map','0:a:0?','-c:v','libx264','-preset','veryfast','-b:v',str(video_bps),'-maxrate',str(video_bps),'-bufsize',str(video_bps*2),'-pix_fmt','yuv420p','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:a','aac','-b:a',str(max(audio_bps,24000)),'-movflags','+faststart']
+                run(base+retry+['-threads','2','-fs',str(300*1024*1024),str(target)])
+            if tool=='compress' and target.stat().st_size>=count:
+                fail('No smaller file was produced. Your original video is already compressed; try Smaller file mode or reduce its resolution.',422)
             if target.stat().st_size>=299*1024*1024: fail('Output exceeds size limit. Use a shorter or lower-resolution file.',422)
         if not target.exists() or not target.stat().st_size: fail('No output was generated.',422)
         response=FileResponse(target,filename=target.name,media_type='application/octet-stream',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True)); success=True; return response
