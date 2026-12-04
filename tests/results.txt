@@ -1,0 +1,21 @@
+Original local smoke test results (before repository transfer):
+PASS convert mp4 77435
+PASS convert webm 57671
+PASS convert mov 77486
+PASS compress small 50890
+PASS resize 480 218386
+PASS trim  40955
+PASS extract mp3 50301
+PASS extract wav 178254
+PASS mute  47087
+PASS denoise  77859
+PASS enhance  84285
+PASS thumbnail  10126
+PASS rotate right 81965
+PASS gif  387036
+PASS normalize  50259
+PASS consent and configuration checks
+
+JavaScript syntax: PASS (node --check).
+Browser E2E: NOT VERIFIED (environment blocked Chromium navigation).
+Live Groq API: NOT VERIFIED (no API key).
