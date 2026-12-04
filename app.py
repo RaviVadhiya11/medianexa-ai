@@ -1,4 +1,4 @@
-import os, re, json, math, shutil, tempfile, subprocess, threading
+import os, re, json, math, shutil, tempfile, subprocess, threading, base64, binascii, hmac
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,6 +17,18 @@ AI={'transcribe','captions','summary','social'}
 def fail(msg, status=400): raise HTTPException(status, msg)
 @app.middleware('http')
 async def guard(request:Request, call_next):
+    password=os.getenv('PREVIEW_PASSWORD','')
+    if password and request.url.path!='/health':
+        expected=('studio:'+password).encode()
+        supplied=b''
+        auth=request.headers.get('authorization','')
+        if auth.lower().startswith('basic '):
+            try: supplied=base64.b64decode(auth[6:],validate=True)
+            except (ValueError,binascii.Error): pass
+        if not hmac.compare_digest(supplied,expected):
+            return JSONResponse({'detail':'Private preview. Sign in to continue.'},401,headers={'WWW-Authenticate':'Basic realm="MediaNexa Preview"','Cache-Control':'no-store'})
+        if request.method=='POST' and request.headers.get('sec-fetch-site')=='cross-site':
+            return JSONResponse({'detail':'Cross-site requests are not allowed.'},403)
     if request.url.path=='/api/process':
         size=request.headers.get('content-length')
         if not size or not size.isdecimal(): return JSONResponse({'detail':'Content-Length required.'},411)
@@ -27,6 +39,11 @@ async def guard(request:Request, call_next):
     response.headers['X-Frame-Options']='DENY'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     return response
+
+@app.get('/health')
+def health():
+    ready=bool(shutil.which('ffmpeg') and shutil.which('ffprobe'))
+    return JSONResponse({'ready':ready},status_code=200 if ready else 503)
 
 @app.get('/api/status')
 def status(): return {'media':bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),'ai':bool(os.getenv('GROQ_API_KEY')),'max_mb':100}
