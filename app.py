@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 import requests
+import instagram_export
 
 ROOT=Path(__file__).parent
 MAX=100*1024*1024
@@ -87,7 +88,7 @@ async def guard(request:Request, call_next):
             return JSONResponse({'detail':'Private preview. Sign in to continue.'},401,headers={'WWW-Authenticate':'Basic realm="MediaNexa Preview"','Cache-Control':'no-store'})
         if request.method=='POST' and request.headers.get('sec-fetch-site')=='cross-site':
             return JSONResponse({'detail':'Cross-site requests are not allowed.'},403)
-    if request.url.path=='/api/process':
+    if request.url.path in {'/api/process','/api/instagram/download'}:
         if request.headers.get('sec-fetch-site')=='cross-site':
             return JSONResponse({'detail':'Cross-site requests are not allowed.'},403)
         client=request.client.host if request.client else 'unknown'
@@ -96,7 +97,7 @@ async def guard(request:Request, call_next):
         size=request.headers.get('content-length')
         if not size or not size.isdecimal(): return JSONResponse({'detail':'Content-Length required.'},411)
         if int(size)>MAX+1024*1024: return JSONResponse({'detail':'Upload limit: 100 MB.'},413)
-    if request.url.path=='/api/process':
+    if request.url.path in {'/api/process','/api/instagram/download'}:
         if not UPLOAD_SLOTS.acquire(blocking=False):
             return JSONResponse({'detail':'Server is busy. Try again shortly.'},429,headers={'Retry-After':'30'})
         try: response=await call_next(request)
@@ -116,7 +117,7 @@ def health():
     return JSONResponse({'ready':ready},status_code=200 if ready else 503)
 
 @app.get('/api/status')
-def status(): return {'media':bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),'ai':bool(os.getenv('GROQ_API_KEY')),'max_mb':100,'daily_media':MEDIA_DAILY,'daily_ai':AI_DAILY}
+def status(): return {'media':bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),'ai':bool(os.getenv('GROQ_API_KEY')),'max_mb':100,'daily_media':MEDIA_DAILY,'daily_ai':AI_DAILY,'instagram_export':instagram_export.enabled()}
 
 def run(args,timeout=180):
     try:
@@ -241,6 +242,27 @@ def process(request:Request,file:UploadFile=File(...),tool:str=Form(...),option:
             if target.stat().st_size>=299*1024*1024: fail('Output exceeds size limit. Use a shorter or lower-resolution file.',422)
         if not target.exists() or not target.stat().st_size: fail('No output was generated.',422)
         response=FileResponse(target,filename=target.name,media_type='application/octet-stream',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True)); success=True; return response
+    finally:
+        LIMIT.release()
+        if not success and folder is not None: shutil.rmtree(folder,ignore_errors=True)
+
+@app.post('/api/instagram/download')
+def instagram_download(request:Request,url:str=Form(...),consent:str=Form('')):
+    if consent!='yes': fail('Confirm that you are authorized to download this video.')
+    instagram_export.shortcode(url)
+    if not instagram_export.enabled(): fail('Instagram creator export is not configured yet.',503)
+    if not LIMIT.acquire(blocking=False): fail('Server is busy. Try again shortly.',429)
+    folder=None; success=False
+    try:
+        charge_quota(request.client.host if request.client else 'unknown')
+        folder=Path(tempfile.mkdtemp(prefix='medianexa-'))
+        target=folder/'medianexa-instagram.mp4'
+        instagram_export.get_video(url,target,MAX)
+        probe=json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-i',str(target),'-show_streams','-of','json'],30))
+        if not any(x.get('codec_type')=='video' for x in probe.get('streams',[])): fail('No valid MP4 video returned.',422)
+        response=FileResponse(target,filename=target.name,media_type='video/mp4',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True))
+        success=True
+        return response
     finally:
         LIMIT.release()
         if not success and folder is not None: shutil.rmtree(folder,ignore_errors=True)

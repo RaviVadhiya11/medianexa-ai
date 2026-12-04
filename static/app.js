@@ -22,7 +22,16 @@ ev.preventDefault();
 if(!$('url-consent').checked){result('Please confirm you have permission to use this media.');return;}
 let u;try{u=new URL($('url').value.trim());if(u.protocol!=='https:'||u.username||u.password)throw Error();}catch{result('Enter a valid HTTPS media URL without credentials.');return;}
 const host=u.hostname.toLowerCase(),p=platforms.find(p=>p[3].some(h=>host===h||host.endsWith('.'+h)));
-if(p){const r=result(p[0]+' detected. '+p[5]);r.append(link(u.href,'Open source video ↗'),link(p[4],'Official export options ↗'));const upload=el('button','Upload exported video','secondary');upload.type='button';upload.onclick=()=>{tab('upload');$('file').click();};const actions=el('div',undefined,'download-actions');actions.append(upload);r.append(actions);return;}
+if(p&&p[0]==='Instagram'&&engine.instagram_export){
+const r=result('Fetching authorized Instagram video…');const actions=el('div',undefined,'download-actions');r.append(actions);
+const form=new FormData();form.append('url',u.href);form.append('consent','yes');
+try{const res=await fetch('/api/instagram/download',{method:'POST',body:form});if(!res.ok){const j=await res.json().catch(()=>({}));throw Error(typeof j.detail==='string'?j.detail:'Instagram export failed.');}
+const blob=await res.blob();if(!r.contains(actions)||r.hidden)return;const f=new File([blob],'medianexa-instagram.mp4',{type:'video/mp4'});if(!setFile(f))throw Error('Video could not be imported.');
+r.replaceChildren(el('b','Instagram video ready'),el('p','Original MP4 · '+formatSize(f.size),'download-summary'));
+const save=el('button','Download Video (MP4)','primary');save.type='button';save.onclick=()=>saveBlob(f,f.name);const edit=el('button','Edit video','secondary');edit.type='button';edit.onclick=()=>$('tools').scrollIntoView({behavior:'smooth'});actions.replaceChildren(save,edit);r.append(actions);
+}catch(e){if(r.contains(actions)&&!r.hidden){r.replaceChildren(el('p',e.message||'Instagram export failed.'),link(p[4],'Official export options ↗'));}}
+return;}
+if(p){const r=result(p[0]+' detected. '+(p[0]==='Instagram'?'Direct creator export requires an approved Instagram API connection. ': '')+p[5]);r.append(link(u.href,'Open source video ↗'),link(p[4],'Official export options ↗'));const upload=el('button','Upload exported video','secondary');upload.type='button';upload.onclick=()=>{tab('upload');$('file').click();};const actions=el('div',undefined,'download-actions');actions.append(upload);r.append(actions);return;}
 if(!/\.(mp4|mov|m4v|webm|mkv|avi|mp3|wav|m4a|ogg|flac)$/i.test(u.pathname)){result('This is not a recognized direct media file. Use an authorized file link or upload a video.');return;}
 const r=result('Direct media link detected. Import it to preview and download the original file.');r.append(link(u.href,'Open source file ↗'));const actions=el('div',undefined,'download-actions'),importBtn=el('button','Import & preview','primary');importBtn.type='button';actions.append(importBtn);r.append(actions);
 importBtn.onclick=async()=>{

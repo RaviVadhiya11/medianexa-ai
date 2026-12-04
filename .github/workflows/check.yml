@@ -17,4 +17,5 @@ jobs:
       - run: python -m py_compile app.py tests/smoke.py tests/limits.py
       - run: node --check static/app.js
       - run: python tests/limits.py
+      - run: python tests/instagram_export_test.py
       - run: python tests/smoke.py
