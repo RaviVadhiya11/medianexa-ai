@@ -1,0 +1,3 @@
+User-agent: *
+Disallow: /
+# Private preview: switch to public rules only after launch approval.
