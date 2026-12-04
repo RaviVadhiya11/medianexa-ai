@@ -38,3 +38,20 @@ with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{'IG_EXPORT_ACCES
     assert get.call_args_list[0].args[0]=='https://graph.facebook.com/v27.0/123/media'
     assert 'headers' not in get.call_args_list[1].kwargs
 print('PASS mocked Unified Login download')
+
+# Distinguish a missing Reel, omitted media_url and an untrusted media host.
+with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{'IG_EXPORT_ACCESS_TOKEN':'test-token','IG_EXPORT_USER_ID':'123','IG_EXPORT_CODES':'Abcd_123','IG_GRAPH_VERSION':'v27.0'}):
+    cases=[
+        ({'data':[]},404,'not found'),
+        ({'data':[{'permalink':'https://www.instagram.com/reel/Abcd_123/','media_type':'VIDEO'}]},422,'without a downloadable media URL'),
+        ({'data':[{'permalink':'https://www.instagram.com/reel/Abcd_123/','media_type':'VIDEO','media_url':'https://example.org/video.mp4'}]},502,'outside the approved CDN list'),
+    ]
+    for payload,status,message in cases:
+        meta.json.return_value=payload
+        with patch('instagram_export.requests.get',return_value=meta) as get:
+            try: get_video('https://www.instagram.com/reel/Abcd_123/',Path(d)/'sample.mp4',100)
+            except HTTPException as e:
+                assert e.status_code==status and message in e.detail,(e.status_code,e.detail)
+            else: raise AssertionError('Expected diagnostic error')
+            assert get.call_count==1
+print('PASS distinct Instagram failure diagnostics')

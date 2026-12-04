@@ -39,6 +39,8 @@ def get_video(url, target, max_bytes):
     params={'fields':'id,media_type,media_url,permalink','limit':50}
     headers={'Authorization':'Bearer '+os.environ['IG_EXPORT_ACCESS_TOKEN']}
     media=None
+    matched=False
+    more=False
     deadline=time.monotonic()+65
     try:
         for _ in range(5):
@@ -50,14 +52,22 @@ def get_video(url, target, max_bytes):
                 try: found=shortcode(item.get('permalink',''))
                 except HTTPException: continue
                 if found==code:
+                    matched=True
                     if item.get('media_type')!='VIDEO': raise HTTPException(422,'This post is not a single video.')
                     media=item.get('media_url'); break
-            if media: break
+            if matched: break
             paging=payload.get('paging',{})
             cursor=paging.get('cursors',{}).get('after')
-            if not paging.get('next') or not cursor: break
+            more=bool(paging.get('next') and cursor)
+            if not more: break
             params['after']=cursor
-        if not media or not trusted_cdn(media): raise HTTPException(404,'No eligible video was returned by Instagram.')
+        if not matched:
+            if more: raise HTTPException(404,'Reel not found in the first 250 media entries of the connected account. Try a recent Reel from that account.')
+            raise HTTPException(404,'Reel not found in the connected Instagram account media list. Verify that this account published it.')
+        if not media:
+            raise HTTPException(422,'Instagram returned this Reel without a downloadable media URL. Copyright, licensed audio, or download restrictions may apply. Try your own original Reel with downloads enabled.')
+        if not trusted_cdn(media):
+            raise HTTPException(502,'Instagram returned a media host outside the approved CDN list. The download was blocked for security.')
         with requests.get(media,stream=True,timeout=(5,12),allow_redirects=False) as r:
             if r.status_code!=200 or not r.headers.get('Content-Type','').lower().startswith('video/'):
                 raise HTTPException(502,'Instagram did not return a downloadable video.')
