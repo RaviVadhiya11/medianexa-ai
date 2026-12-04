@@ -3,6 +3,7 @@ import sys, subprocess, tempfile, os
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 from app import app
+from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as d:
     root=Path(d); source=root/'sample.mp4'
@@ -11,7 +12,7 @@ with tempfile.TemporaryDirectory() as d:
     assert c.get('/api/status').json()['media']
     def post(t,o='',**kw):
         data={'tool':t,'option':o,'start':'0','end':'1','consent':'yes'};data.update(kw)
-        with source.open('rb') as f: return c.post('/api/process',files={'file':('sample.mp4',f,'video/mp4')},data=data)
+        with patch('app.allow_request',return_value=True), source.open('rb') as f: return c.post('/api/process',files={'file':('sample.mp4',f,'video/mp4')},data=data)
     cases=[('convert','mp4'),('convert','webm'),('convert','mov'),('compress','small'),('compress','quality'),('compress','balanced'),('resize','480'),('trim',''),('extract','mp3'),('extract','wav'),('mute',''),('denoise',''),('enhance',''),('thumbnail',''),('rotate','right'),('gif',''),('normalize','')]
     for tool,option in cases:
         r=post(tool,option); assert r.status_code==200,(tool,r.text)

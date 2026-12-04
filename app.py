@@ -1,4 +1,7 @@
-import os, re, json, math, shutil, tempfile, subprocess, threading, base64, binascii, hmac
+import os, re, json, math, shutil, tempfile, subprocess, threading, base64, binascii, hmac, time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+import asyncio
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -9,7 +12,62 @@ import requests
 ROOT=Path(__file__).parent
 MAX=100*1024*1024
 LIMIT=threading.BoundedSemaphore(2)
-app=FastAPI(title='MediaNexa AI', docs_url=None, redoc_url=None, openapi_url=None)
+def setting(name, default, maximum):
+    try: return max(1,min(maximum,int(os.getenv(name,str(default)))))
+    except ValueError: return default
+
+MEDIA_DAILY=setting('MEDIA_DAILY_LIMIT',25,1000)
+AI_DAILY=setting('AI_DAILY_LIMIT',3,100)
+GLOBAL_DAILY=setting('GLOBAL_DAILY_LIMIT',100,10000)
+GLOBAL_AI_DAILY=setting('GLOBAL_AI_DAILY_LIMIT',30,1000)
+QUOTA_LOCK=threading.Lock()
+COUNTERS={}
+REQUEST_LOCK=threading.Lock()
+REQUESTS=OrderedDict()
+UPLOAD_SLOTS=threading.BoundedSemaphore(3)
+
+def charge_quota(client, ai=False, now=None):
+    # Bounded in-process UTC-day counters; no client-supplied forwarding headers.
+    day=int((time.time() if now is None else now)//86400)
+    with QUOTA_LOCK:
+        if COUNTERS.get('day')!=day:
+            COUNTERS.clear(); COUNTERS.update(day=day,total=0,ai=0,clients={})
+        clients=COUNTERS['clients']
+        current=clients.get(client,[0,0])
+        if COUNTERS['total']>=GLOBAL_DAILY or current[0]>=MEDIA_DAILY:
+            fail('Free processing limit reached. Try again after the UTC daily reset.',429)
+        if ai and (COUNTERS['ai']>=GLOBAL_AI_DAILY or current[1]>=AI_DAILY):
+            fail('Free AI limit reached. Try again after the UTC daily reset.',429)
+        COUNTERS['total']+=1
+        current[0]+=1
+        if ai:
+            COUNTERS['ai']+=1; current[1]+=1
+        clients[client]=current
+
+def allow_request(client, now=None):
+    t=time.monotonic() if now is None else now
+    with REQUEST_LOCK:
+        while REQUESTS and t-next(iter(REQUESTS.values()))[0]>=60:
+            REQUESTS.popitem(last=False)
+        first,count=REQUESTS.get(client,(t,0))
+        if count>=8 or (client not in REQUESTS and len(REQUESTS)>=4096): return False
+        REQUESTS[client]=(first,count+1)
+        return True
+
+def cleanup_stale():
+    cutoff=time.time()-3600
+    for p in Path(tempfile.gettempdir()).glob('medianexa-*'):
+        try:
+            if p.is_dir() and not p.is_symlink() and p.stat().st_uid==os.getuid() and p.stat().st_mtime<cutoff:
+                shutil.rmtree(p,ignore_errors=True)
+        except OSError: pass
+
+@asynccontextmanager
+async def lifespan(app):
+    await asyncio.to_thread(cleanup_stale)
+    yield
+
+app=FastAPI(title='MediaNexa AI', docs_url=None, redoc_url=None, openapi_url=None,lifespan=lifespan)
 FORMATS={'.mp4':'mov','.mov':'mov','.m4v':'mov','.webm':'matroska','.mkv':'matroska','.avi':'avi','.mp3':'mp3','.wav':'wav','.m4a':'mov','.ogg':'ogg','.flac':'flac'}
 TOOLS={'convert','compress','resize','trim','extract','mute','denoise','enhance','thumbnail','rotate','gif','normalize','transcribe','captions','summary','social'}
 AI={'transcribe','captions','summary','social'}
@@ -30,13 +88,25 @@ async def guard(request:Request, call_next):
         if request.method=='POST' and request.headers.get('sec-fetch-site')=='cross-site':
             return JSONResponse({'detail':'Cross-site requests are not allowed.'},403)
     if request.url.path=='/api/process':
+        if request.headers.get('sec-fetch-site')=='cross-site':
+            return JSONResponse({'detail':'Cross-site requests are not allowed.'},403)
+        client=request.client.host if request.client else 'unknown'
+        if not allow_request(client):
+            return JSONResponse({'detail':'Too many requests. Try again in a minute.'},429,headers={'Retry-After':'60'})
         size=request.headers.get('content-length')
         if not size or not size.isdecimal(): return JSONResponse({'detail':'Content-Length required.'},411)
         if int(size)>MAX+1024*1024: return JSONResponse({'detail':'Upload limit: 100 MB.'},413)
-    response=await call_next(request)
+    if request.url.path=='/api/process':
+        if not UPLOAD_SLOTS.acquire(blocking=False):
+            return JSONResponse({'detail':'Server is busy. Try again shortly.'},429,headers={'Retry-After':'30'})
+        try: response=await call_next(request)
+        finally: UPLOAD_SLOTS.release()
+    else: response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='no-referrer'
     response.headers['X-Frame-Options']='DENY'
+    if password: response.headers['X-Robots-Tag']='noindex, nofollow'
+    if request.url.path.startswith('/api/'): response.headers['Cache-Control']='no-store'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
@@ -46,7 +116,7 @@ def health():
     return JSONResponse({'ready':ready},status_code=200 if ready else 503)
 
 @app.get('/api/status')
-def status(): return {'media':bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),'ai':bool(os.getenv('GROQ_API_KEY')),'max_mb':100}
+def status(): return {'media':bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),'ai':bool(os.getenv('GROQ_API_KEY')),'max_mb':100,'daily_media':MEDIA_DAILY,'daily_ai':AI_DAILY}
 
 def run(args,timeout=180):
     try:
@@ -87,15 +157,18 @@ def ai_process(tool,source,base,folder):
     except (requests.RequestException,KeyError,ValueError): fail('AI provider request failed. Check API configuration, quota and model availability.',502)
 
 @app.post('/api/process')
-def process(file:UploadFile=File(...),tool:str=Form(...),option:str=Form(''),start:str=Form('0'),end:str=Form('10'),consent:str=Form(''),ai_consent:str=Form('')):
+def process(request:Request,file:UploadFile=File(...),tool:str=Form(...),option:str=Form(''),start:str=Form('0'),end:str=Form('10'),consent:str=Form(''),ai_consent:str=Form('')):
     if consent!='yes': fail('Confirm you have permission to process this media.')
     if tool not in TOOLS: fail('Unknown tool.')
     if tool in AI and ai_consent!='yes': fail('Consent to send audio to the AI provider is required.')
     ext=Path(file.filename or '').suffix.lower()
     if ext not in FORMATS: fail('Unsupported file type.')
     if not LIMIT.acquire(blocking=False): fail('Server is busy. Try again shortly.',429)
-    folder=Path(tempfile.mkdtemp(prefix='medianexa-')); success=False
+    folder=None; success=False
     try:
+        if tool in AI and not os.getenv('GROQ_API_KEY'): fail('AI is not configured on this server.',503)
+        charge_quota(request.client.host if request.client else 'unknown',tool in AI)
+        folder=Path(tempfile.mkdtemp(prefix='medianexa-'))
         source=folder/('input'+ext); count=0
         with source.open('wb') as out:
             while True:
@@ -170,6 +243,6 @@ def process(file:UploadFile=File(...),tool:str=Form(...),option:str=Form(''),sta
         response=FileResponse(target,filename=target.name,media_type='application/octet-stream',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True)); success=True; return response
     finally:
         LIMIT.release()
-        if not success: shutil.rmtree(folder,ignore_errors=True)
+        if not success and folder is not None: shutil.rmtree(folder,ignore_errors=True)
 
 app.mount('/',StaticFiles(directory=ROOT/'static',html=True),name='site')
