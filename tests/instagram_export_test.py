@@ -18,3 +18,23 @@ with patch.dict(os.environ,{'IG_EXPORT_ACCESS_TOKEN':'','IG_EXPORT_USER_ID':'','
     except HTTPException as e: assert e.status_code==503
     else: raise AssertionError('Expected configuration error')
 print('PASS authorized export URL validation and disabled state')
+
+# Verify the provider host and API-version parsing without real credentials.
+from unittest.mock import MagicMock
+import tempfile
+meta=MagicMock()
+meta.__enter__.return_value=meta
+meta.status_code=200
+meta.json.return_value={'data':[{'permalink':'https://www.instagram.com/reel/Abcd_123/','media_type':'VIDEO','media_url':'https://scontent.example.cdninstagram.com/video.mp4'}]}
+cdn=MagicMock()
+cdn.__enter__.return_value=cdn
+cdn.status_code=200
+cdn.headers={'Content-Type':'video/mp4','Content-Length':'4'}
+cdn.iter_content.return_value=[b'test']
+with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{'IG_EXPORT_ACCESS_TOKEN':'test-token','IG_EXPORT_USER_ID':'123','IG_EXPORT_CODES':'Abcd_123','IG_GRAPH_VERSION':'v27.0'}), patch('instagram_export.requests.get',side_effect=[meta,cdn]) as get:
+    target=Path(d)/'sample.mp4'
+    get_video('https://www.instagram.com/reel/Abcd_123/',target,100)
+    assert target.read_bytes()==b'test'
+    assert get.call_args_list[0].args[0]=='https://graph.facebook.com/v27.0/123/media'
+    assert 'headers' not in get.call_args_list[1].kwargs
+print('PASS mocked Unified Login download')

@@ -34,8 +34,8 @@ def get_video(url, target, max_bytes):
     if code not in allowed: raise HTTPException(403,'This post is not enabled for authorized downloads by the connected creator.')
     uid=os.environ['IG_EXPORT_USER_ID']
     version=os.getenv('IG_GRAPH_VERSION','v27.0')
-    if not re.fullmatch(r'v[0-9]+\\.[0-9]+',version): raise HTTPException(503,'Instagram API version is invalid.')
-    endpoint=f'https://graph.instagram.com/{version}/{uid}/media'
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+',version): raise HTTPException(503,'Instagram API version is invalid.')
+    endpoint=f'https://graph.facebook.com/{version}/{uid}/media'
     params={'fields':'id,media_type,media_url,permalink','limit':50}
     headers={'Authorization':'Bearer '+os.environ['IG_EXPORT_ACCESS_TOKEN']}
     media=None
