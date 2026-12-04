@@ -12,9 +12,10 @@ with tempfile.TemporaryDirectory() as d:
     def post(t,o='',**kw):
         data={'tool':t,'option':o,'start':'0','end':'1','consent':'yes'};data.update(kw)
         with source.open('rb') as f: return c.post('/api/process',files={'file':('sample.mp4',f,'video/mp4')},data=data)
-    cases=[('convert','mp4'),('convert','webm'),('convert','mov'),('compress','small'),('resize','480'),('trim',''),('extract','mp3'),('extract','wav'),('mute',''),('denoise',''),('enhance',''),('thumbnail',''),('rotate','right'),('gif',''),('normalize','')]
+    cases=[('convert','mp4'),('convert','webm'),('convert','mov'),('compress','small'),('compress','quality'),('compress','balanced'),('resize','480'),('trim',''),('extract','mp3'),('extract','wav'),('mute',''),('denoise',''),('enhance',''),('thumbnail',''),('rotate','right'),('gif',''),('normalize','')]
     for tool,option in cases:
         r=post(tool,option); assert r.status_code==200,(tool,r.text)
+        if tool=='compress': assert len(r.content)<source.stat().st_size, (option,len(r.content),source.stat().st_size)
         name=r.headers['content-disposition'].split('filename="')[1].rstrip('"'); target=root/name; target.write_bytes(r.content)
         subprocess.run(['ffprobe','-v','error','-show_format',str(target)],stdout=subprocess.DEVNULL,check=True)
         print('PASS',tool,option,len(r.content))
